@@ -10,55 +10,87 @@ canvas{display:block;touch-action:none}
 button{font:inherit;padding:12px 16px;border:0;border-radius:8px;background:#d9622b;color:#fff}
 </style></head><body>
 <div id="ui"><div id="msg">Tap Scan, then move slowly and sweep walls, floor and furniture.</div>
-<button id="scan">Scan</button><button id="stop" hidden>Finish</button><button id="obj">Save OBJ</button></div>
+<button id="scan">Scan</button><button id="stop" hidden>Finish</button><button id="obj">Save PLY</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const $=id=>document.getElementById(id),say=t=>$('msg').textContent=t;
-const S=.05,MAX=150000,MIN_HITS=3;
+const S=.02,MAX=600000,MIN_HITS=2,CW=360,CH=640;
 const R=new THREE.WebGLRenderer({antialias:true,alpha:true});
 R.setSize(innerWidth,innerHeight);R.xr.enabled=true;document.body.prepend(R.domElement);
 const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.05,200);
-scene.add(new THREE.HemisphereLight(0xffffff,0x334455,1.1));
-const mat=new THREE.MeshLambertMaterial({transparent:true});
-const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(S,S,S),mat,MAX);
-mesh.count=0;mesh.frustumCulled=false;scene.add(mesh);
-const hits=new Map(),vox=new Set(),m4=new THREE.Matrix4(),v=new THREE.Vector3(),col=new THREE.Color();
-let session=null,last=0;
+const P3=new Float32Array(MAX*3),C3=new Float32Array(MAX*3),geo=new THREE.BufferGeometry();
+geo.setAttribute('position',new THREE.BufferAttribute(P3,3).setUsage(THREE.DynamicDrawUsage));
+geo.setAttribute('color',new THREE.BufferAttribute(C3,3).setUsage(THREE.DynamicDrawUsage));
+geo.setDrawRange(0,0);
+const mat=new THREE.PointsMaterial({size:S*1.6,vertexColors:true,transparent:true});
+const cloud=new THREE.Points(geo,mat);cloud.frustumCulled=false;scene.add(cloud);
+const vox=new Map(),v=new THREE.Vector3(),px8=new Uint8Array(CW*CH*4);
+let session=null,last=0,count=0,bind=null,G=null;
 
-function add(p){
- const i=Math.round(p.x/S),j=Math.round(p.y/S),k=Math.round(p.z/S),key=i+','+j+','+k;
- if(vox.has(key)||mesh.count>=MAX)return;
- const n=(hits.get(key)||0)+1;hits.set(key,n);
- if(n<MIN_HITS)return;
- vox.add(key);
- mesh.setMatrixAt(mesh.count,m4.makeTranslation(i*S,j*S,k*S));
- mesh.setColorAt(mesh.count,col.setHSL(((j*S+1.5)/3.5%1+1)%1,.55,.55));
- mesh.count++;mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true;
+function add(p,o){
+ const key=Math.round(p.x/S)+','+Math.round(p.y/S)+','+Math.round(p.z/S);
+ let c=vox.get(key);
+ if(!c){vox.set(key,c={n:0,i:-1,a:[0,0,0,0,0,0]})}
+ c.n=Math.min(c.n+1,20);
+ [p.x,p.y,p.z,px8[o]/255,px8[o+1]/255,px8[o+2]/255].forEach((t,k)=>c.a[k]+=(t-c.a[k])/c.n);
+ if(c.i<0){if(c.n<MIN_HITS||count>=MAX)return;c.i=count++}
+ P3.set(c.a.slice(0,3),c.i*3);C3.set(c.a.slice(3),c.i*3);
+}
+function setup(gl){
+ const pr=gl.createProgram();
+ for(const [type,src] of [[gl.VERTEX_SHADER,'out vec2 u;void main(){u=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(u*2.-1.,0,1);}'],
+  [gl.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;in vec2 u;out vec4 c;void main(){c=texture(t,u);}']]){
+  const sh=gl.createShader(type);gl.shaderSource(sh,'#version 300 es\n'+src);gl.compileShader(sh);gl.attachShader(pr,sh);
+ }
+ gl.linkProgram(pr);
+ const prev=gl.getParameter(gl.TEXTURE_BINDING_2D),oldFb=gl.getParameter(gl.FRAMEBUFFER_BINDING);
+ const tex=gl.createTexture(),fb=gl.createFramebuffer();
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,CW,CH);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,oldFb);gl.bindTexture(gl.TEXTURE_2D,prev);
+ return{pr,fb,vao:gl.createVertexArray()};
+}
+function grab(gl,camera){
+ G=G||setup(gl);
+ const flags=[gl.DEPTH_TEST,gl.BLEND,gl.CULL_FACE,gl.SCISSOR_TEST,gl.STENCIL_TEST],on=flags.map(f=>gl.isEnabled(f));
+ const fb=gl.getParameter(gl.FRAMEBUFFER_BINDING),pr=gl.getParameter(gl.CURRENT_PROGRAM),
+  vao=gl.getParameter(gl.VERTEX_ARRAY_BINDING),vp=gl.getParameter(gl.VIEWPORT),unit=gl.getParameter(gl.ACTIVE_TEXTURE);
+ gl.activeTexture(gl.TEXTURE0);const tex=gl.getParameter(gl.TEXTURE_BINDING_2D);
+ flags.forEach(f=>gl.disable(f));
+ gl.bindFramebuffer(gl.FRAMEBUFFER,G.fb);gl.viewport(0,0,CW,CH);gl.useProgram(G.pr);gl.bindVertexArray(G.vao);
+ gl.bindTexture(gl.TEXTURE_2D,bind.getCameraImage(camera));
+ gl.drawArrays(gl.TRIANGLES,0,3);gl.readPixels(0,0,CW,CH,gl.RGBA,gl.UNSIGNED_BYTE,px8);
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.activeTexture(unit);gl.bindVertexArray(vao);gl.useProgram(pr);
+ gl.viewport(vp[0],vp[1],vp[2],vp[3]);gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+ flags.forEach((f,i)=>on[i]&&gl.enable(f));
 }
 function capture(frame){
  const pose=frame.getViewerPose(R.xr.getReferenceSpace());if(!pose)return;
  for(const view of pose.views){
-  const d=frame.getDepthInformation(view);if(!d)continue;
-  const P=view.projectionMatrix;m4.identity();
-  const T=new THREE.Matrix4().fromArray(view.transform.matrix);
-  for(let a=0;a<48;a++)for(let b=0;b<64;b++){
-   const x=(a+Math.random())/48,y=(b+Math.random())/64,z=d.getDepthInMeters(x,y);
-   if(z<.25||z>4.5)continue;
-   v.set((2*x-1+P[8])*z/P[0],(1-2*y+P[9])*z/P[5],-z).applyMatrix4(T);add(v);
+  const d=frame.getDepthInformation(view);if(!d||!view.camera)continue;
+  grab(R.getContext(),view.camera);
+  const P=view.projectionMatrix,T=new THREE.Matrix4().fromArray(view.transform.matrix);
+  for(let a=0;a<90;a++)for(let b=0;b<120;b++){
+   const x=(a+Math.random())/90,y=(b+Math.random())/120,z=d.getDepthInMeters(x,y);
+   if(z<.25||z>3.5)continue;
+   v.set((2*x-1+P[8])*z/P[0],(1-2*y+P[9])*z/P[5],-z).applyMatrix4(T);
+   add(v,(Math.floor((1-y)*CH)*CW+Math.floor(x*CW))*4);
   }
  }
+ geo.setDrawRange(0,count);geo.attributes.position.needsUpdate=true;geo.attributes.color.needsUpdate=true;
 }
 $('scan').onclick=async()=>{
  try{
   session=await navigator.xr.requestSession('immersive-ar',{
-   requiredFeatures:['local','depth-sensing','dom-overlay'],domOverlay:{root:document.body},
+   requiredFeatures:['local','depth-sensing','dom-overlay','camera-access'],domOverlay:{root:document.body},
    depthSensing:{usagePreference:['cpu-optimized'],dataFormatPreference:['luminance-alpha','float32']}});
  }catch(e){return say('Could not start: '+e.message+'. Needs Chrome on an ARCore phone, over https.')}
- mat.opacity=.45;R.xr.setReferenceSpaceType('local');await R.xr.setSession(session);
+ mat.opacity=.6;R.xr.setReferenceSpaceType('local');await R.xr.setSession(session);
+ bind=new XRWebGLBinding(session,R.getContext());G=null;
  $('scan').hidden=true;$('stop').hidden=false;
  session.addEventListener('end',done);
  R.setAnimationLoop((t,frame)=>{
-  if(frame&&t-last>150){last=t;capture(frame);say(mesh.count+' surface blocks')}
+  if(frame&&t-last>200){last=t;capture(frame);say(count+' points')}
   R.render(scene,cam);
  });
 };
@@ -73,9 +105,9 @@ function done(){
  R.setAnimationLoop(null);mat.opacity=1;$('scan').hidden=false;$('stop').hidden=true;
  $('scan').textContent='Scan more';
  const box=new THREE.Box3();
- for(const k of vox)box.expandByPoint(v.fromArray(k.split(',')).multiplyScalar(S));
- if(vox.size){box.getCenter(mid);dist=box.getSize(v).length()*1.2+1}
- say('Drag to rotate. '+mesh.count+' blocks.');
+ for(let i=0;i<count;i++)box.expandByPoint(v.fromArray(P3,i*3));
+ if(count){box.getCenter(mid);dist=box.getSize(v).length()*1.2+1}
+ say('Drag to rotate. '+count+' points.');
  setTimeout(()=>{R.setSize(innerWidth,innerHeight);cam.fov=60;cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();show()},300);
 }
 R.domElement.onpointerdown=e=>px=e;
@@ -85,21 +117,10 @@ R.domElement.onpointermove=e=>{
  yaw-=(e.clientX-px.clientX)*.01;pitch=Math.max(-1.4,Math.min(1.5,pitch+(e.clientY-px.clientY)*.01));px=e;show();
 };
 $('obj').onclick=()=>{
- if(!vox.size)return say('Scan something first.');
- const out=[];let n=0;
- const faces=[[0,1],[0,-1],[1,1],[1,-1],[2,1],[2,-1]];
- for(const key of vox){
-  const c=key.split(',').map(Number);
-  for(const [ax,s] of faces){
-   const nb=c.slice();nb[ax]+=s;if(vox.has(nb.join()))continue;
-   const u=(ax+1)%3,w=(ax+2)%3;
-   for(const [du,dw] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
-    const q=c.slice();q[ax]+=s/2;q[u]+=du*s/2;q[w]+=dw/2;
-    out.push('v '+q.map(t=>(t*S).toFixed(3)).join(' '));
-   }
-   out.push(`f ${n+1} ${n+2} ${n+3} ${n+4}`);n+=4;
-  }
- }
- const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out.join('\n')]));a.download='home.obj';a.click();
+ if(!count)return say('Scan something first.');
+ const out=['ply','format ascii 1.0','element vertex '+count,'property float x','property float y','property float z',
+  'property uchar red','property uchar green','property uchar blue','end_header'];
+ for(let i=0;i<count*3;i+=3)out.push([0,1,2].map(k=>P3[i+k].toFixed(3)).concat([0,1,2].map(k=>Math.round(C3[i+k]*255))).join(' '));
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out.join('\n')]));a.download='home.ply';a.click();
 };
 </script></body></html>
