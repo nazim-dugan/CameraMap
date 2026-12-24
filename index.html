@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Home 3D Mapper</title>
+<meta name="claude:search" content="Home 3D mapper that uses a phone camera and tilt sensors. Aim a crosshair at floor corners to measure rooms, arrange them on a floor plan, and view the home in rotatable 3D.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f5f3ee;--fg:#1c232b;--ac:#d9622b;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141a20;--fg:#e8e6e1;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#141a20;--fg:#e8e6e1;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;padding:10px}
+button,input{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #8886;background:transparent;color:inherit}
+button.main{background:var(--ac);color:#fff;border:0}
+input{width:4.5em}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+#cam{position:relative;background:#000;border-radius:10px;overflow:hidden;height:52vh}
+video{width:100%;height:100%;object-fit:cover}
+#cam:after{content:"+";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:var(--ac);font:300 56px system-ui}
+canvas{width:100%;height:320px;border:1px solid #8886;border-radius:10px;touch-action:none}
+</style></head><body>
+<div class="row">Phone height (m) <input id="h" type="number" step="0.05" value="1.4"> Ceiling <input id="c" type="number" step="0.05" value="2.6"></div>
+<div id="cam"><video id="v" playsinline muted></video></div>
+<div id="msg" class="row">Tap Start. Then stand in one spot and aim + where the floor meets each corner, going around the room.</div>
+<div class="row"><button class="main" id="start">Start</button><button class="main" id="add">Add corner</button><button id="undo">Undo</button><button id="done">Finish room</button></div>
+<div class="row"><button id="mode">View: plan</button><button id="del">Delete last room</button></div>
+<canvas id="cv"></canvas>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),g=cv.getContext('2d');
+let rooms=[],pts=[],o=null,is3d=false,yaw=.6,tilt=.7,drag=null,view={s:40,x:0,y:0};
+try{rooms=JSON.parse(localStorage.getItem('rooms'))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem('rooms',JSON.stringify(rooms))}catch(e){}};
+const say=t=>$('msg').textContent=t;
+addEventListener('deviceorientation',e=>{if(e.beta!=null)o=e});
+$('start').onclick=async()=>{
+ try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+ try{const p=window.claude&&await claude.use('permissions');if(p)await p.request(['camera','motion'])}catch(e){}
+ try{$('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});await $('v').play();say('Camera on. Aim + at a floor corner and tap Add corner.')}
+ catch(e){say('Camera unavailable here. Open this page’s link in Safari or Chrome on your phone, and allow camera access.')}
+ setTimeout(()=>{if(!o)say('No tilt sensor data. Open the link in your phone’s browser and allow motion access.')},2000);
+};
+function aim(){
+ const r=Math.PI/180,a=o.alpha*r,b=o.beta*r,c=o.gamma*r;
+ const x=-(Math.cos(a)*Math.sin(c)+Math.sin(a)*Math.sin(b)*Math.cos(c)),
+ y=-(Math.sin(a)*Math.sin(c)-Math.cos(a)*Math.sin(b)*Math.cos(c)),
+ z=-Math.cos(b)*Math.cos(c);
+ if(z>-.15)return null;
+ const t=(+$('h').value)/-z;return[x*t,y*t];
+}
+$('add').onclick=()=>{
+ if(!o)return say('No tilt data yet. Tap Start first.');
+ const p=aim();if(!p)return say('Aim lower, at the floor.');
+ pts.push(p);say(`Corner ${pts.length}: ${Math.hypot(...p).toFixed(2)} m away`);draw();
+};
+$('undo').onclick=()=>{pts.pop();draw()};
+const area=p=>Math.abs(p.reduce((s,a,i)=>{const b=p[(i+1)%p.length];return s+a[0]*b[1]-b[0]*a[1]},0))/2;
+$('done').onclick=()=>{
+ if(pts.length<3)return say('A room needs at least 3 corners.');
+ const right=rooms.length?Math.max(...rooms.flatMap(r=>r.p.map(q=>q[0])))+.3-Math.min(...pts.map(q=>q[0])):0;
+ rooms.push({p:pts.map(q=>[q[0]+right,q[1]]),h:+$('c').value});
+ say(`Room ${rooms.length}: ${area(pts).toFixed(1)} m². Drag it on the plan to line up doors.`);
+ pts=[];save();draw();
+};
+$('del').onclick=()=>{rooms.pop();save();draw()};
+$('mode').onclick=()=>{is3d=!is3d;$('mode').textContent='View: '+(is3d?'3D':'plan');draw()};
+function fit(){
+ const all=[...rooms.flatMap(r=>r.p),...pts];if(!all.length)all.push([-3,-3],[3,3]);
+ const X=all.map(p=>p[0]),Y=all.map(p=>p[1]),w=Math.max(...X)-Math.min(...X),d=Math.max(...Y)-Math.min(...Y);
+ view={x:(Math.max(...X)+Math.min(...X))/2,y:(Math.max(...Y)+Math.min(...Y))/2,s:Math.min(cv.width,cv.height)/(Math.hypot(w,d)+1)};
+}
+function pr(x,y,z=0){
+ let dx=x-view.x,dy=y-view.y,u=dx,v=-dy;
+ if(is3d){u=dx*Math.cos(yaw)-dy*Math.sin(yaw);v=-(dx*Math.sin(yaw)+dy*Math.cos(yaw))*Math.sin(tilt)-z*Math.cos(tilt)}
+ return[cv.width/2+u*view.s,cv.height/2+v*view.s];
+}
+function path(a,close){g.beginPath();a.forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));if(close)g.closePath()}
+function draw(){
+ cv.width=cv.clientWidth*devicePixelRatio;cv.height=320*devicePixelRatio;
+ if(!drag)fit();
+ const fg=getComputedStyle(document.body).color,k=devicePixelRatio;
+ g.lineWidth=2*k;g.font=12*k+'px system-ui';g.textAlign='center';
+ rooms.forEach((r,n)=>{
+  path(r.p.map(q=>pr(...q)),1);g.fillStyle='#d9622b33';g.fill();g.strokeStyle=fg;g.stroke();
+  r.p.forEach((a,i)=>{const b=r.p[(i+1)%r.p.length];
+   if(is3d){path([pr(...a),pr(...b),pr(...b,r.h),pr(...a,r.h)],1);g.fillStyle='#8892a022';g.fill();g.stroke()}
+   else{g.fillStyle=fg;g.fillText(Math.hypot(b[0]-a[0],b[1]-a[1]).toFixed(2),...pr((a[0]+b[0])/2,(a[1]+b[1])/2))}
+  });
+ });
+ path(pts.map(q=>pr(...q)));g.strokeStyle='#d9622b';g.stroke();
+ pts.forEach(q=>{g.beginPath();g.arc(...pr(...q),5*k,0,7);g.fillStyle='#d9622b';g.fill()});
+}
+function inside([x,y],p){let c=false;p.forEach((a,i)=>{const b=p[(i+1)%p.length];if((a[1]>y)!=(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])c=!c});return c}
+const world=e=>{const r=cv.getBoundingClientRect(),k=devicePixelRatio;return[((e.clientX-r.left)*k-cv.width/2)/view.s+view.x,-((e.clientY-r.top)*k-cv.height/2)/view.s+view.y]};
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);drag={e,room:is3d?null:rooms.find(r=>inside(world(e),r.p)),w:world(e)}};
+cv.onpointermove=e=>{
+ if(!drag)return;
+ if(is3d){yaw+=(e.clientX-drag.e.clientX)*.01;tilt=Math.min(1.5,Math.max(.15,tilt+(e.clientY-drag.e.clientY)*.01));drag.e=e}
+ else if(drag.room){const w=world(e);drag.room.p=drag.room.p.map(q=>[q[0]+w[0]-drag.w[0],q[1]+w[1]-drag.w[1]]);drag.w=w}
+ draw();
+};
+cv.onpointerup=cv.onpointercancel=()=>{drag=null;save();draw()};
+addEventListener('resize',draw);draw();
+</script></body></html>
