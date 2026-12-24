@@ -96,7 +96,7 @@ $('scan').onclick=async()=>{
 };
 $('stop').onclick=()=>session.end();
 
-let yaw=0,pitch=.7,dist=8,px=null;const mid=new THREE.Vector3();
+let yaw=0,pitch=.7,dist=8;const mid=new THREE.Vector3();
 function show(){
  cam.position.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)).multiplyScalar(dist).add(mid);
  cam.lookAt(mid);R.render(scene,cam);
@@ -107,15 +107,21 @@ function done(){
  const box=new THREE.Box3();
  for(let i=0;i<count;i++)box.expandByPoint(v.fromArray(P3,i*3));
  if(count){box.getCenter(mid);dist=box.getSize(v).length()*1.2+1}
- say('Drag to rotate. '+count+' points.');
+ say('Drag to rotate, pinch to zoom. '+count+' points.');
  setTimeout(()=>{R.setSize(innerWidth,innerHeight);cam.fov=60;cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();show()},300);
 }
-R.domElement.onpointerdown=e=>px=e;
-R.domElement.onpointerup=()=>px=null;
+const fingers=new Map();
+const zoom=f=>{if(R.xr.isPresenting)return;dist=Math.max(.3,Math.min(60,dist*f));show()};
+const gap=()=>{const [a,b]=[...fingers.values()];return Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)};
+R.domElement.onpointerdown=e=>{R.domElement.setPointerCapture(e.pointerId);fingers.set(e.pointerId,e)};
+R.domElement.onpointerup=R.domElement.onpointercancel=e=>fingers.delete(e.pointerId);
 R.domElement.onpointermove=e=>{
- if(!px||R.xr.isPresenting)return;
- yaw-=(e.clientX-px.clientX)*.01;pitch=Math.max(-1.4,Math.min(1.5,pitch+(e.clientY-px.clientY)*.01));px=e;show();
+ const old=fingers.get(e.pointerId);if(!old||R.xr.isPresenting)return;
+ const before=fingers.size===2?gap():0;fingers.set(e.pointerId,e);
+ if(fingers.size===2){const after=gap();if(after>0&&before>0)zoom(before/after)}
+ else if(fingers.size===1){yaw-=(e.clientX-old.clientX)*.01;pitch=Math.max(-1.4,Math.min(1.5,pitch+(e.clientY-old.clientY)*.01));show()}
 };
+R.domElement.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))},{passive:false});
 $('obj').onclick=()=>{
  if(!count)return say('Scan something first.');
  const out=['ply','format ascii 1.0','element vertex '+count,'property float x','property float y','property float z',
